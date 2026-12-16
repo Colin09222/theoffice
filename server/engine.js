@@ -35,6 +35,8 @@ import { briefWithChecks, briefWithoutChecks, checksInBrief, readChecks, selfChe
 import { markQuiet } from './jobcards.js';
 
 const today = (ms) => new Date(ms).toISOString().slice(0, 10);
+// The floor has used its weekly AI allowance (floorLimits.weeklyUsd, owner 2026-12-15). No figure: the boss hears that it stopped and when it starts again.
+export const WEEK_STOP_NOTICE = 'Boss, we\'ve used this week\'s AI allowance, so the team has stopped and everything is saved. We\'ll pick it back up on Monday (New York time), when the new week starts.';
 // What the last outside design review said, for the manager's state message.
 const reviewWords = (raw) => { if (!raw) return 'not done'; try { const r = JSON.parse(raw); return `${r.verdict || 'done'}${r.score ? ` (${r.score}/10)` : ''}${r.rounds > 1 ? ` after ${r.rounds} looks` : ''}`; } catch { return 'done'; } };
 const EVENT_KEEP = 1500, KEPT_ERRORS = 100;
@@ -386,7 +388,7 @@ export class Engine {
     const out = [...stopped].sort();
     if (was.join() === out.join()) return;
     run(this.db, 'UPDATE floors SET budget_out=? WHERE id=?', out.join(','), floor.id);
-    if (!was.length) this.bossNotice(floor.id, 'Boss, work has stopped for now and everything is saved. The building manager knows. We\'ll carry on by ourselves as soon as that is sorted.');
+    if (!was.length) this.bossNotice(floor.id, this.budget.weekOut?.(floor.id) ? WEEK_STOP_NOTICE : 'Boss, work has stopped for now and everything is saved. The building manager knows. We\'ll carry on by ourselves as soon as that is sorted.');
     else if (!out.length && was.every((p) => !this.budget.out(p, floor.id))) this.bossNotice(floor.id, 'Good news, boss: we\'re back at work.');
     this.emitFloor(floor.id);
   }
@@ -1273,7 +1275,7 @@ export class Engine {
     run(this.db, 'UPDATE floors SET manager_wake=1 WHERE id=?', floor.id);
     const state = this.floorState(floor.id);
     if (state.budgetStopped) this.bossNotice(floor.id, 'Noted, boss. Everyone has gone home for today, so I\'ll pick this up first thing tomorrow.');
-    else if (state.outOfBudget && this.budget.out(this.agentProvider({ role: 'manager' }, floor.id), floor.id)) this.bossNotice(floor.id, 'Noted, boss. Work is still stopped for now, so I\'ll pick this up once the building manager has sorted that out.');
+    else if (state.outOfBudget && this.budget.out(this.agentProvider({ role: 'manager' }, floor.id), floor.id)) this.bossNotice(floor.id, this.budget.weekOut?.(floor.id) ? 'Noted, boss. We\'ve used this week\'s AI allowance, so I\'ll pick this up on Monday, when it starts again.' : 'Noted, boss. Work is still stopped for now, so I\'ll pick this up once the building manager has sorted that out.');
     this.kick();
   }
   pauseFloor(floorId, reason = 'Paused by the boss') {

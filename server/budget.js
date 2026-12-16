@@ -4,6 +4,7 @@
 // nothing in this file is reachable from a floor's views, its events or a prompt.
 import { get, all, run } from './db.js';
 import { newFence } from './help.js';
+import { weekStart } from './spendcheck.js';
 
 export const PROVIDERS = ['anthropic', 'openrouter'];
 const LIMIT = { anthropic: 'budgetAnthropicUsd', openrouter: 'budgetOpenrouterUsd' };
@@ -38,13 +39,22 @@ export function createBudget(db, cfg, now = Date.now, floorLimits = null) {
   const floorHeld = (floorId, p) => get(db, 'SELECT COALESCE(SUM(usd),0) n FROM budget_holds WHERE floor_id=? AND provider=?', floorId, p).n;
   const floorStop = (floorId, p) => { const stop = Number(floorLimit(floorId)[FLOOR_STOP[p]]); return Number.isFinite(stop) ? stop : Infinity; };
   const floorOut = (floorId, p) => !!floorLimits && floorId != null && floorSpent(floorId, p) >= floorStop(floorId, p);
+  // A floor's weekly allowance (owner 2026-12-15): Claude and OpenRouter together, from Monday 00:00 New York time. floorLimits.weeklyUsd sets it for every
+  // floor and floor-limit --weekly changes one; unset or "off" is no weekly stop. At it the floor's work waits, like at a lifetime stop, until the week turns.
+  const weekStop = (floorId) => { const v = floorLimit(floorId).weeklyUsd; const w = v === null || v === '' ? NaN : Number(v); return Number.isFinite(w) && w >= 0 ? w : Infinity; };
+  const weekSpent = (floorId) => get(db, "SELECT COALESCE(SUM(cost_usd),0) n FROM ledger WHERE floor_id=? AND provider!='' AND created_at>=?", floorId, weekStart(now())).n;
+  const weekHeld = (floorId) => get(db, 'SELECT COALESCE(SUM(usd),0) n FROM budget_holds WHERE floor_id=?', floorId).n;
+  const weekOut = (floorId) => !!floorLimits && floorId != null && Number.isFinite(weekStop(floorId)) && weekSpent(floorId) >= weekStop(floorId);
+  const weekRoom = (floorId) => (Number.isFinite(weekStop(floorId)) ? weekStop(floorId) - weekSpent(floorId) - weekHeld(floorId) : Infinity);
   const tier = (floorId) => { if (!floorLimits || floorId == null) return ''; const l = floorLimit(floorId), s = floorSpent(floorId, 'anthropic'); return s < l.fableUntilUsd ? 'fable' : s < l.opusUntilUsd ? 'opus' : 'sonnet'; };
   return {
     limit, spent, held,
     /** Money actually gone, so the provider's roles stop. Raising the limit is the only way back. Given a floor, that floor's own limit counts too. */
-    out: (p, floorId) => limit(p) - spent(p) < MIN_ROOM_USD || floorOut(floorId, p),
+    out: (p, floorId) => limit(p) - spent(p) < MIN_ROOM_USD || floorOut(floorId, p) || weekOut(floorId),
+    /** The floor has used this week's allowance (both providers together). It comes back on Monday 00:00 New York time, or when floor-limit raises it. */
+    weekOut,
     /** What is left once running calls and sessions have had what they were promised. Given a floor, whichever is tighter: the building or that floor. */
-    room: (p, floorId) => { const r = limit(p) - spent(p) - held(p); return !floorLimits || floorId == null ? r : Math.min(r, floorStop(floorId, p) - floorSpent(floorId, p) - floorHeld(floorId, p)); },
+    room: (p, floorId) => { const r = limit(p) - spent(p) - held(p); return !floorLimits || floorId == null ? r : Math.min(r, floorStop(floorId, p) - floorSpent(floorId, p) - floorHeld(floorId, p), weekRoom(floorId)); },
     /** Which model the roles that shape the work are on for this floor right now. 'opus' leaves them on their own. See routeFor. */
     tier,
     /** A floor moved wholesale onto OpenRouter: { provider: 'openrouter', model, effort }, or null. Every Claude call it makes goes there instead, and it has no computer. See overFloor in config.js. */
@@ -52,7 +62,7 @@ export function createBudget(db, cfg, now = Date.now, floorLimits = null) {
     /** Where a floor stands. For the admin's terminal, like everything in this file. */
     floorStatus(floorId) {
       const l = floorLimit(floorId);
-      return { claudeUsd: money(floorSpent(floorId, 'anthropic')), openrouterUsd: money(floorSpent(floorId, 'openrouter')), tier: tier(floorId), fableUntilUsd: l.fableUntilUsd, opusUntilUsd: l.opusUntilUsd, claudeStopUsd: floorStop(floorId, 'anthropic'), openrouterStopUsd: floorStop(floorId, 'openrouter'), claudeOut: floorOut(floorId, 'anthropic'), openrouterOut: floorOut(floorId, 'openrouter'), providerOverride: override(floorId).providerOverride || null, overridden: Object.keys(override(floorId)).length > 0 };
+      return { claudeUsd: money(floorSpent(floorId, 'anthropic')), openrouterUsd: money(floorSpent(floorId, 'openrouter')), tier: tier(floorId), fableUntilUsd: l.fableUntilUsd, opusUntilUsd: l.opusUntilUsd, claudeStopUsd: floorStop(floorId, 'anthropic'), openrouterStopUsd: floorStop(floorId, 'openrouter'), claudeOut: floorOut(floorId, 'anthropic'), openrouterOut: floorOut(floorId, 'openrouter'), weeklyUsd: Number.isFinite(weekStop(floorId)) ? weekStop(floorId) : null, weekUsd: money(weekSpent(floorId)), weekOut: weekOut(floorId), providerOverride: override(floorId).providerOverride || null, overridden: Object.keys(override(floorId)).length > 0 };
     },
     /** Tops one floor up: some of the floorLimits numbers, for this floor alone, on top of any it already has. null goes back to the defaults. */
     setFloorOverride(floorId, over) {

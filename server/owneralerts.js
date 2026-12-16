@@ -72,7 +72,7 @@ export function digestFacts(db, cfg, at, { budget = null } = {}) {
   const purchases = get(db, "SELECT COUNT(*) n FROM purchases WHERE status='pending'").n;
   const help = get(db, "SELECT 1 x FROM sqlite_master WHERE type='table' AND name='help_requests'") ? get(db, "SELECT COUNT(*) n FROM help_requests WHERE status='pending'").n : 0;
   const held = get(db, "SELECT COUNT(*) n FROM contractor_jobs WHERE status='held'").n;
-  const stopped = budget ? all(db, "SELECT id, number, name FROM floors WHERE status='active' AND filler=0").filter((f) => PROVIDERS.some((p) => { const s = budget.floorStatus(f.id); const spent = p === 'anthropic' ? s.claudeUsd : s.openrouterUsd; return spent >= s[STOP[p]]; })) : [];
+  const stopped = budget ? all(db, "SELECT id, number, name FROM floors WHERE status='active' AND filler=0").filter((f) => PROVIDERS.some((p) => { const s = budget.floorStatus(f.id); const spent = p === 'anthropic' ? s.claudeUsd : s.openrouterUsd; return spent >= s[STOP[p]]; }) || budget.floorStatus(f.id).weekOut) : [];
   // Floors the owner doubled down on in the ranked view (job 26): named first, so he sees them every morning. A mark only, no cap.
   const priority = get(db, "SELECT 1 x FROM sqlite_master WHERE type='table' AND name='floor_marks'") ? all(db, "SELECT f.number, f.name FROM floor_marks m JOIN floors f ON f.id=m.floor_id WHERE m.priority=1 AND f.status!='killed' ORDER BY f.number") : [];
   // Tapped calls this week (job 33), one figure for each business floor: a floor running a business journey or business work, or with a tap.
@@ -158,6 +158,11 @@ export function createOwnerAlerts({ db, cfg, budget = null, now = Date.now, log 
           const spent = p === 'anthropic' ? s.claudeUsd : s.openrouterUsd, stop = s[STOP[p]];
           const out = Number.isFinite(stop) && spent >= stop;
           changed(`floorstop:${floorId}:${p}`, out ? 'out' : 'ok', out, { name: `The Office: floor ${f.number} at its stop`, floorName: f.name, text: `Floor ${f.number} ({floor}) has hit its ${POT_NAME[p]} stop of ${usd(stop)} and has paused that work. Raise it with admin.mjs floor-limit if you want it to carry on.` });
+        }
+        // The weekly allowance (owner 2026-12-15): told once a week, when the floor reaches it.
+        if (s.weeklyUsd !== null && s.weeklyUsd !== undefined) {
+          const wk = weekStart(now());
+          changed(`weekstop:${floorId}`, s.weekOut ? `out:${wk}` : 'ok', s.weekOut, { name: `The Office: floor ${f.number} at its weekly stop`, floorName: f.name, text: `Floor ${f.number} ({floor}) has used its weekly AI allowance of ${usd(s.weeklyUsd)} (${usd(s.weekUsd)} this week, Claude and OpenRouter together) and has paused until Monday 00:00 New York time. Raise it with admin.mjs floor-limit --floor ${f.number} --weekly USD if you want it to carry on.` });
         }
       });
     },

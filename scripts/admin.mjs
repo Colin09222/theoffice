@@ -14,6 +14,7 @@ import { slugPattern } from '../server/workspace.js';
 import { writeFileSync } from 'node:fs';
 import { helpListing, helpListingText, answerHelp, declineHelp, HelpError, HELP_LIMITS, newFence } from '../server/help.js';
 import { budgetReport, budgetReportText, createBudget } from '../server/budget.js';
+import { cleanFacts, missingFacts, FACT_LIMITS, ensureLegalSchema } from '../server/legal.js';
 import { purchaseListing, purchaseListingText, decidePurchase, PurchaseError } from '../server/purchases.js';
 import { readFileSync, statSync } from 'node:fs';
 import { googleAdsFromConfig } from '../server/googleads.js';
@@ -92,7 +93,9 @@ const usage = () => {
     '  node scripts/admin.mjs contractor refusals [--since 24h|7d|90m] [--json]   tries to hold work the contractor already handed back, which the server refused and logged',
     '  node scripts/admin.mjs contractor ping --task N   send buddehbot the contractor ping again for a job still held (OPENCLAW_HOOK_URL and OPENCLAW_HOOK_TOKEN)',
     '  node scripts/admin.mjs contractor done --task N --summary-file PATH   hand a held job back with what was done: the task finishes with that report on the server\'s next tick, and the floor carries on. Upload files to the floor\'s drive first, the usual way',
-    '  node scripts/admin.mjs floor-limit --floor N [--claude USD] [--openrouter USD] [--fable USD] [--opus USD] [--openrouter-only MODEL [--effort low|medium|high|xhigh]] [--no-openrouter-only] [--clear]   top one floor up: raises its stops or moves where its models switch, or puts every Claude call it makes on one OpenRouter model (no computer there), then shows where it stands (admin only, and it takes effect on the server\'s next tick)',
+    '  node scripts/admin.mjs floor-limit --floor N [--claude USD] [--openrouter USD] [--fable USD] [--opus USD] [--weekly USD|off] [--openrouter-only MODEL [--effort low|medium|high|xhigh]] [--no-openrouter-only] [--clear]   top one floor up: raises its stops (--weekly: this floor\'s weekly AI allowance, Claude and OpenRouter together, Monday to Monday New York time; default floorLimits.weeklyUsd) or moves where its models switch, or puts every Claude call it makes on one OpenRouter model (no computer there), then shows where it stands (admin only, and it takes effect on the server\'s next tick)',
+    '  node scripts/admin.mjs legal --floor N [--contact] [--name TEXT] [--region TEXT]   the Lawyer\'s three facts for floor N (the contact shown masked) and each project\'s legal pages; --contact reads a new contact address from stdin. A change is redrafted on the Lawyer\'s next round (within 10 minutes) and waits for the boss\'s tap under Requests, or for legal approve',
+    '  node scripts/admin.mjs legal approve --floor N [--project SLUG]   put up the redrafted legal pages waiting on floor N (all, or one project) for the boss, as their tap would',
     '  node scripts/admin.mjs spend [--last N] [--json]   the server\'s spend records (one every 2 hours): both pots spent, cap and left, each floor this week and yesterday, and when the last one was written',
     '  node scripts/admin.mjs spend write             write one spend record now',
     '  node scripts/admin.mjs alerts [--since 7d] [--json]   what reached the owner: the five immediate alerts and the daily digests, newest first',
@@ -477,6 +480,9 @@ if (cmd === 'code' && rest[0] === 'hold') {
       over.providerOverride = { provider: 'openrouter', model, effort };
     }
     if (rest.includes('--no-openrouter-only')) over.providerOverride = undefined;  // JSON drops it, so the floor goes back to its own providers
+    // The weekly allowance (owner 2026-12-15): Claude and OpenRouter together, Monday 00:00 New York time. "off" takes this floor's weekly stop away.
+    const wk = rest.indexOf('--weekly');
+    if (wk >= 0) over.weeklyUsd = rest[wk + 1] === 'off' ? 'off' : usd('--weekly');
     if (Object.keys(over).length) budget.setFloorOverride(floor.id, over);
   }
   console.log(JSON.stringify({ floor: floor.number, ...budget.floorStatus(floor.id) }));
@@ -487,6 +493,41 @@ if (cmd === 'code' && rest[0] === 'hold') {
     const i = rest.indexOf('--last');
     const listing = spendListing(db, { last: i >= 0 ? Number(rest[i + 1]) || 12 : 12 });
     console.log(rest.includes('--json') ? JSON.stringify(listing, null, 2) : spendListingText(listing));
+  }
+} else if (cmd === 'legal') {
+  // The Lawyer's facts (server/legal.js): once the boss saved them their card is gone, so a change comes through here, or the boss's own Change button.
+  const f = get(db, 'SELECT id, number FROM floors WHERE number=?', floorArg());
+  if (!f) die('No floor with that number.');
+  ensureLegalSchema(db);
+  const docs = () => { try { return all(db, 'SELECT project, status, version, live_version, updated_at FROM legal_docs WHERE floor_id=? ORDER BY project', f.id); } catch { return []; } };
+  const factsRow = () => { try { return get(db, 'SELECT * FROM legal_floor WHERE floor_id=?', f.id); } catch { return null; } };
+  const valueOf = (flag) => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] : undefined; };
+  if (rest.includes('approve')) {
+    const only = valueOf('--project');
+    const r = factsRow();
+    if (missingFacts({ legalName: r?.legal_name, region: r?.region, contact: r?.contact }).length) die('The three facts are not all in yet, so nothing can go up.');
+    const waiting = docs().filter((d) => d.status === 'drafted' && (!only || d.project === only));
+    if (!waiting.length) die('Nothing is waiting on that floor. A change of facts is redrafted on the Lawyer\'s next round (within 10 minutes).');
+    const t = Date.now();
+    for (const d of waiting) run(db, "UPDATE legal_docs SET status='approved', live_pages=pages, live_version=version, approved_at=?, updated_at=? WHERE floor_id=? AND project=? AND version=? AND status='drafted'", t, t, f.id, d.project, d.version);
+    console.log(JSON.stringify({ floor: f.number, approved: waiting.map((d) => ({ project: d.project, version: d.version })) }));
+  } else {
+    const change = {};
+    if (rest.includes('--contact')) change.contact = readFileSync(0, 'utf8').trim();
+    if (valueOf('--name') !== undefined) change.legalName = valueOf('--name');
+    if (valueOf('--region') !== undefined) change.region = valueOf('--region');
+    if (Object.keys(change).length) {
+      const r = factsRow();
+      const facts = cleanFacts({ legalName: r?.legal_name, region: r?.region, contact: r?.contact, ...change });
+      for (const k of Object.keys(change)) if (!facts[k]) die(`--${k === 'legalName' ? 'name' : k} can't be empty (up to ${FACT_LIMITS[k]} characters).`);
+      const t = Date.now();
+      run(db, `INSERT INTO legal_floor (floor_id,legal_name,region,contact,asked_at,answered_at,updated_at) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(floor_id) DO UPDATE SET legal_name=excluded.legal_name, region=excluded.region, contact=excluded.contact, answered_at=excluded.answered_at, updated_at=excluded.updated_at`,
+      f.id, facts.legalName, facts.region, facts.contact, t, t, t);
+    }
+    const r = factsRow();
+    console.log(JSON.stringify({ floor: f.number, changed: Object.keys(change), facts: { legalName: r?.legal_name || '', region: r?.region || '', contact: maskAddress(r?.contact) || (r?.contact ? '(set, not an email address)' : '') },
+      pages: docs().map((d) => ({ project: d.project, status: d.status, version: d.version, liveVersion: d.live_version })) }));
   }
 } else if (cmd === 'plan') {
   const f = get(db, 'SELECT id, number, name FROM floors WHERE number=?', floorArg());

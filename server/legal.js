@@ -201,9 +201,12 @@ export function withFooter(html, base, keys) {
 
 // ---- the module ----
 
+/** The Lawyer's two tables, for the admin's terminal as well as the server. */
+export const ensureLegalSchema = (db) => db.exec(SCHEMA);
+
 export function installLegal(ext) {
   const { db, cfg, engine, now, hooks, GET, POST, json, readJson, limit, requireOwner, HttpError, BASE, log } = ext;
-  db.exec(SCHEMA);
+  ensureLegalSchema(db);
   const lawyerOf = (floorId) => get(db, 'SELECT * FROM agents WHERE floor_id=? AND role=?', floorId, LAWYER_ROLE);
   const factsOf = (floorId) => { const r = get(db, 'SELECT * FROM legal_floor WHERE floor_id=?', floorId); return { legalName: r?.legal_name || '', region: r?.region || '', contact: r?.contact || '', askedAt: r?.asked_at || null }; };
   const docOf = (floorId, slug) => get(db, 'SELECT * FROM legal_docs WHERE floor_id=? AND project=?', floorId, slug);

@@ -5,7 +5,8 @@
 // Nothing outside the site (a business profile, a directory listing) is ever touched: that always needs the boss's tap, so upkeep only says so.
 //
 // Which floors: every open floor with a live public site, including floors switched out of weekly plans (round 1's `plan off`, like TheTireRx on
-// floor 6, which is on upkeep only). A paused floor gets its checks and its report, but no fix job: a paused floor starts no work. Demo floors never.
+// floor 6, which is on upkeep only). A paused floor, or one whose Builder is at a spend stop, gets its checks and its report, but no fix job: it couldn't
+// start one. A site whose fix job from an earlier week is still waiting gets no second one. Demo floors never.
 // UPKEEP=0 stops it. No budget rule: the fix jobs cost what any job costs, on the ledger.
 import { get, all, run } from './db.js';
 import { wallClock } from './modes.js';
@@ -30,9 +31,17 @@ export function installUpkeep(ext) {
     return { links: pick('links'), speed: pick('speed'), form: pick('form') };
   }
   const fixesThisWeek = (floorId, slug, week) => get(db, 'SELECT COUNT(*) n FROM upkeep_fixes WHERE floor_id=? AND project=? AND week=?', floorId, slug, week).n;
+  // A fix job still waiting from an earlier round: the site gets no second one on top (2026-12-15: a floor that couldn't work piled up one a week).
+  const openFix = (floorId, slug) => !!get(db, "SELECT 1 x FROM upkeep_fixes u JOIN tasks t ON t.id=u.task_id WHERE u.floor_id=? AND u.project=? AND t.status IN ('todo','doing','blocked')", floorId, slug);
+  /** Why this floor can't take a fix job now: paused, or its Builder is at a spend stop (lifetime or weekly). Checks and the report still happen. */
+  const cantWork = (floor) => {
+    if (engine.floorState?.(floor.id)?.paused) return 'paused';
+    try { if (engine.budget?.out?.(engine.agentProvider?.({ role: 'builder' }, floor.id) || 'anthropic', floor.id)) return 'stopped'; } catch { /* no budget here */ }
+    return '';
+  };
   /** A failing site gets one small edit job, within the week's 3. Returns the task id or null. */
   function fix(floor, slug, failed, week, at) {
-    if (fixesThisWeek(floor.id, slug, week) >= UPKEEP.fixesPerSiteWeek) return null;
+    if (fixesThisWeek(floor.id, slug, week) >= UPKEEP.fixesPerSiteWeek || openFix(floor.id, slug)) return null;
     const mgr = get(db, "SELECT * FROM agents WHERE floor_id=? AND role='manager'", floor.id);
     if (!mgr) return null;
     const what = failed.map((c) => `${c.label}: ${c.note}`);
@@ -62,16 +71,18 @@ export function installUpkeep(ext) {
   }
   /** One floor's upkeep round. */
   async function round(floor, at, week) {
-    const paused = !!engine.floorState?.(floor.id)?.paused;
+    const hold = cantWork(floor), paused = hold === 'paused';
     const sites = all(db, 'SELECT slug, kind FROM projects WHERE floor_id=? AND published_at IS NOT NULL AND private=0 ORDER BY slug', floor.id).filter((p) => SITE_KINDS.has(p.kind) && get(db, 'SELECT 1 x FROM published_files WHERE floor_id=? AND project=? LIMIT 1', floor.id, p.slug));
     const report = { at, paused, sites: [], renewals: renewals(floor, at) };
     for (const s of sites) {
       const c = await checkSite(floor, s.slug);
       const failed = Object.values(c).filter((x) => x && !x.ok);
-      report.sites.push({ slug: s.slug, ok: !failed.length, failed: failed.map((x) => ({ id: x.id, note: x.note })), fix: failed.length && !paused ? fix(floor, s.slug, failed, week, at) : null });
+      report.sites.push({ slug: s.slug, ok: !failed.length, failed: failed.map((x) => ({ id: x.id, note: x.note })), fix: failed.length && !hold ? fix(floor, s.slug, failed, week, at) : null });
     }
+    if (hold === 'stopped') report.stopped = true;
     const found = report.sites.filter((x) => !x.ok);
-    if (found.length) engine.officeNotice?.(floor.id, `This week's upkeep check found ${found.length === 1 ? 'a problem' : 'problems'} on ${found.map((x) => x.slug).join(', ')}${paused ? '. The floor is paused, so nothing is being fixed until it resumes.' : ': one small fix job each is on the board.'}`);
+    const fixing = found.filter((x) => x.fix);
+    if (found.length) engine.officeNotice?.(floor.id, `This week's upkeep check found ${found.length === 1 ? 'a problem' : 'problems'} on ${found.map((x) => x.slug).join(', ')}${paused ? '. The floor is paused, so nothing is being fixed until it resumes.' : hold ? '. Work is stopped on this floor, so nothing is being fixed until it starts again.' : fixing.length ? ': one small fix job each is on the board.' : ': the fix job from before is still on the board.'}`);
     return report;
   }
   /** After a fix job finishes, its site is checked again; still failing, another fix (within the week's 3). */
@@ -83,7 +94,7 @@ export function installUpkeep(ext) {
       const c = await checkSite(floor, r.project);
       const failed = Object.values(c).filter((x) => x && !x.ok);
       run(db, 'UPDATE upkeep_fixes SET checked_at=?, fixed=? WHERE id=?', at, failed.length ? 0 : 1, r.id);
-      if (failed.length && !engine.floorState?.(floor.id)?.paused) fix(floor, r.project, failed, r.week, at);
+      if (failed.length && !cantWork(floor)) fix(floor, r.project, failed, r.week, at);
     }
   }
   /** The tick: Tuesday from 09:00 New York, each open floor once a week; and the re-checks after fixes, any time. */

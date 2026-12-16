@@ -169,6 +169,23 @@ describe('on a floor', () => {
     assert.equal((await page(c, 'mugs', 'refunds')).status, 200);
   });
 
+  test('the boss can change a fact after approving (the Change button): redrafted with it, the old pages stay up until the tap (2026-12-15)', async () => {
+    const c = await claim(t, 'Photo Hut');
+    await c.post(`/api/floors/${c.slug}/legal/facts`, { legalName: 'Photo Hut', region: 'Maryland', contact: 'me@private.test' });
+    site(c, 'photos', '<html><body>Photos</body></html>');
+    await until(() => docOf(c, 'photos')?.status === 'drafted', { what: 'a draft' });
+    assert.equal((await c.post(`/api/floors/${c.slug}/legal/photos/approve`, { version: docOf(c, 'photos').version })).status, 200);
+    assert.deepEqual((await floorState(c)).legal.facts.missing, [], 'no facts card any more');
+    const r = await c.post(`/api/floors/${c.slug}/legal/facts`, { legalName: 'Photo Hut', region: 'Maryland', contact: 'hello@photohut.test' });
+    assert.equal(r.status, 200);
+    const d = r.data.docs.find((x) => x.project === 'photos');
+    assert.equal(d.status, 'drafted');
+    assert.match(await (await page(c, 'photos', 'privacy')).text(), /me@private\.test/, 'the approved version stays up');
+    assert.equal((await c.post(`/api/floors/${c.slug}/legal/photos/approve`, { version: d.version })).status, 200);
+    const body = await (await page(c, 'photos', 'privacy')).text();
+    assert.match(body, /hello@photohut\.test/); assert.ok(!body.includes('me@private.test'));
+  });
+
   test('a regulated business gets the real-lawyer warning and no routine draft', async () => {
     const c = await claim(t, 'Lucky Star Casino');
     await c.post(`/api/floors/${c.slug}/legal/facts`, { legalName: 'Lucky Star', region: 'Nevada', contact: 'x@lucky.test' });

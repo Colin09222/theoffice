@@ -324,4 +324,28 @@ describe('r2-j63 upkeep rounds', () => {
     assert.deepEqual(await t.app.ext.upkeepTick(TUE + 21 * 86400000), []);
     t.cfg.upkeep = true;
   });
+  test('a floor at its spend stop gets its report and no fix; a fix still waiting from an earlier week gets no second one (2026-12-15)', async () => {
+    run(t.db, "UPDATE published_files SET content=content || '<a href=\"lost.html\">x</a>' WHERE floor_id=? AND project=? AND path='index.html'", f.id, slug);
+    const fixesNow = () => get(t.db, "SELECT COUNT(*) n FROM tasks WHERE floor_id=? AND title LIKE 'Upkeep: fix %'", f.id).n;
+    const before = fixesNow();
+    const out = t.app.engine.budget.out;
+    t.app.engine.budget.out = (p, id) => id === f.id || out(p, id);  // like floor 4 at its $0 stop
+    try {
+      const [r] = (await t.app.ext.upkeepTick(TUE + 28 * 86400000)).filter((x) => x.floor === 6);
+      assert.equal(r.stopped, true); assert.equal(r.sites.find((s) => s.slug === slug).ok, false); assert.equal(r.sites.find((s) => s.slug === slug).fix, null);
+      assert.equal(fixesNow(), before, 'no job that could never start');
+      assert.match(get(t.db, "SELECT text FROM messages WHERE floor_id=? AND text LIKE 'This week''s upkeep check%' ORDER BY id DESC LIMIT 1", f.id).text, /Work is stopped on this floor/);
+    } finally { t.app.engine.budget.out = out; }
+    // A fix from an earlier week that is still waiting (held, say): the site gets no second one on top.
+    const { weekOf } = await import('../server/weekplan.js');
+    const waiting = get(t.db, 'SELECT id, status FROM tasks WHERE floor_id=? ORDER BY id DESC LIMIT 1', f.id);
+    run(t.db, "UPDATE tasks SET status='blocked' WHERE id=?", waiting.id);
+    run(t.db, 'INSERT INTO upkeep_fixes (floor_id, project, week, task_id, created_at) VALUES (?,?,?,?,?)', f.id, slug, weekOf(TUE + 28 * 86400000), waiting.id, TUE + 28 * 86400000);
+    try {
+      const [r] = (await t.app.ext.upkeepTick(TUE + 35 * 86400000)).filter((x) => x.floor === 6);
+      assert.equal(r.sites.find((s) => s.slug === slug).fix, null);
+      assert.equal(fixesNow(), before, 'still no new fix job');
+      assert.match(get(t.db, "SELECT text FROM messages WHERE floor_id=? AND text LIKE 'This week''s upkeep check%' ORDER BY id DESC LIMIT 1", f.id).text, /the fix job from before is still on the board/);
+    } finally { run(t.db, 'UPDATE tasks SET status=? WHERE id=?', waiting.status, waiting.id); }
+  });
 });

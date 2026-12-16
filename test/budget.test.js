@@ -841,4 +841,53 @@ describe('the admin CLI', () => {
     assert.ok(l.purchases[0].item.includes('Stock photos')); assert.ok(l.purchases[0].item.startsWith('<<<UNTRUSTED_FLOOR_DATA'));
     assert.equal(purchaseListing(t.db).purchases.length, 1);
   });
+  test('floor-limit --weekly: each floor gets $40 a week, Claude and OpenRouter together; one floor can be raised, switched off, and cleared (2026-12-15)', () => {
+    const dir = tmp();
+    try {
+      const db = openDb(dir);
+      const a = seedFloor(db, 4, 'Weekly Co');
+      const cli = cliIn(dir);
+      const status = (...args) => { const r = cli('floor-limit', '--floor', '4', ...args); assert.equal(r.status, 0, r.stderr); noKeys(r.stdout + r.stderr); return JSON.parse(r.stdout); };
+      let s = status();
+      assert.equal(s.weeklyUsd, 40); assert.equal(s.weekUsd, 0); assert.equal(s.weekOut, false);
+      spend(db, 'anthropic', 30, a); spend(db, 'openrouter', 10, a);
+      s = status(); assert.equal(s.weekUsd, 40); assert.equal(s.weekOut, true, 'stopped at $40 of the two together');
+      s = status('--weekly', '60'); assert.equal(s.weeklyUsd, 60); assert.equal(s.weekOut, false);
+      s = status('--weekly', 'off'); assert.equal(s.weeklyUsd, null); assert.equal(s.weekOut, false);
+      s = status('--clear'); assert.equal(s.weeklyUsd, 40); assert.equal(s.weekOut, true);
+      assert.notEqual(cli('floor-limit', '--floor', '4', '--weekly', 'lots').status, 0, 'a dollar amount or off');
+      db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('legal: the Lawyer\'s facts shown with the contact masked, a new contact from stdin, and approve puts up what is waiting (2026-12-15)', () => {
+    const dir = tmp();
+    try {
+      const db = openDb(dir);
+      const f = seedFloor(db, 7, 'Photo Co');
+      const run1 = (args, input) => spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'scripts/admin.mjs'), 'legal', '--floor', '7', ...args], { env: { PATH: process.env.PATH, DATA_DIR: dir, ...FAKE_KEYS }, input, encoding: 'utf8', timeout: 30000 });
+      const ok = (args, input) => { const r = run1(args, input); assert.equal(r.status, 0, r.stderr); noKeys(r.stdout + r.stderr); return r; };
+      let r = ok([]);
+      assert.deepEqual(JSON.parse(r.stdout).pages, [], 'nothing yet, and the tables are made if missing');
+      run(db, 'INSERT INTO legal_floor (floor_id,legal_name,region,contact,asked_at,answered_at,updated_at) VALUES (?,?,?,?,1,1,1)', f, 'Photo Co', 'Maryland, US', 'someone.private@hotmail.test');
+      const old = JSON.stringify({ terms: { title: 'Terms of Use', sections: [{ h: 'Who we are', p: ['Reach us at someone.private@hotmail.test.'] }] } });
+      run(db, "INSERT INTO legal_docs (floor_id,project,status,version,pages,live_pages,live_version,approved_at,updated_at) VALUES (?,'site','approved',1,?,?,1,1,1)", f, old, old);
+      r = ok([]);
+      assert.ok(!r.stdout.includes('someone.private'), 'the contact is masked'); assert.equal(JSON.parse(r.stdout).facts.contact, 's***@hotmail.test');
+      assert.equal(run1(['approve']).status, 1, 'nothing waiting yet');
+      r = ok(['--contact'], 'hello@photo.test\n');
+      assert.deepEqual(JSON.parse(r.stdout).changed, ['contact']); assert.equal(JSON.parse(r.stdout).facts.contact, 'h***@photo.test');
+      assert.equal(get(db, 'SELECT contact FROM legal_floor WHERE floor_id=?', f).contact, 'hello@photo.test');
+      assert.equal(get(db, 'SELECT legal_name FROM legal_floor WHERE floor_id=?', f).legal_name, 'Photo Co', 'the other facts stay');
+      assert.notEqual(run1(['--contact'], '\n').status, 0, 'an empty contact is refused');
+      // The Lawyer's round redrafts (server side); the admin's approve puts it up as the boss's tap would.
+      const fresh = old.replace('someone.private@hotmail.test', 'hello@photo.test');
+      run(db, "UPDATE legal_docs SET status='drafted', version=2, pages=? WHERE floor_id=? AND project='site'", fresh, f);
+      r = ok(['approve']);
+      assert.deepEqual(JSON.parse(r.stdout).approved, [{ project: 'site', version: 2 }]);
+      const d = get(db, "SELECT * FROM legal_docs WHERE floor_id=? AND project='site'", f);
+      assert.equal(d.status, 'approved'); assert.equal(d.live_version, 2); assert.equal(d.live_pages, fresh); assert.ok(!d.live_pages.includes('hotmail'));
+      db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });

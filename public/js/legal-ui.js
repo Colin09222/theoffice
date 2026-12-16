@@ -17,17 +17,25 @@ const post = async (page, path, body, done) => {
   page.reload();
 };
 
-function factsCard(page, l) {
+function factsCard(page, l, { change = false } = {}) {
   const f = { ...l.facts };
   const field = (key, label, placeholder) => h('label.field', {}, h('span', {}, label),
     h('input', { type: 'text', name: `legal-${key}`, value: f[key] || '', maxlength: key === 'contact' ? 200 : 120, placeholder, oninput: (e) => { f[key] = e.target.value; } }));
   return h('article.card.request.legal-facts', { 'data-legal-facts': '' },
-    h('b', {}, `${l.lawyer.name} needs three facts`),
-    h('p', {}, 'He can\'t know these and won\'t make them up. Until they\'re in, nothing can be published.'),
+    h('b', {}, change ? 'Change your details on the legal pages' : `${l.lawyer.name} needs three facts`),
+    h('p', {}, change ? `${l.lawyer.name} redrafts your pages with these, and the new version goes up when you approve it below.` : 'He can\'t know these and won\'t make them up. Until they\'re in, nothing can be published.'),
     field('legalName', 'Legal or trading name', 'Night Owl Bakery Ltd'),
     field('region', 'Country or state', 'England, UK'),
     field('contact', 'Contact address for customers', 'hello@example.com'),
-    h('div.row', {}, h('button.btn.primary', { type: 'button', 'data-legal-facts-save': '', onclick: () => post(page, '/facts', f, 'Saved') }, 'Save')));
+    h('div.row', {}, h('button.btn.primary', { type: 'button', 'data-legal-facts-save': '', onclick: () => post(page, '/facts', f, change ? 'Saved. Approve the new version below when it shows.' : 'Saved') }, 'Save')));
+}
+
+/** Once the facts are in, their card is gone: this shows what the pages say and opens the same form to change it (2026-12-15). */
+function factsShown(page, l) {
+  const box = h('article.card.request.legal-facts-shown', { 'data-legal-facts-shown': '' },
+    h('div.row.spread', {}, h('b', {}, 'Your details on the legal pages'), h('button.btn.ghost', { type: 'button', 'data-legal-facts-change': '', onclick: () => box.replaceWith(factsCard(page, l, { change: true })) }, 'Change')),
+    h('small', {}, `${l.facts.legalName} · ${l.facts.region} · ${l.facts.contact}`));
+  return box;
 }
 
 function pageBlock(p) {
@@ -65,4 +73,5 @@ export function renderLegalRequests(page, list) {
   const docs = l.docs || [];
   if (l.facts.missing.length && docs.some((d) => d.status === 'needs_facts')) list.append(factsCard(page, l));
   for (const d of docs) list.append(docCard(page, l, d));
+  if (!l.facts.missing.length && docs.length) list.append(factsShown(page, l));
 }
