@@ -18,7 +18,7 @@ import { toolsForRole } from '../server/tools.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const OR = { provider: 'openrouter', model: 'anthropic/claude-sonnet-5.5', effort: 'high' };
-const models = (() => { const m = loadModels(); return { ...m, floorLimits: { ...m.floorLimits, fableUntilUsd: 20, opusUntilUsd: 50, claudeStopUsd: 85, openrouterStopUsd: 25 } }; })();
+const models = (() => { const m = loadModels(); return { ...m, floorLimits: { ...m.floorLimits, fableUntilUsd: 20, opusUntilUsd: 50, claudeStopUsd: 85, openrouterStopUsd: 25, weeklyUsd: 'off' } }; })();
 const open = [];
 after(async () => { for (const t of open) await t.close(); });
 const NO_OTHER_LIMITS = { floorDailyUsd: Infinity, globalDailyUsd: Infinity, taskMaxUsd: Infinity, budgetAnthropicUsd: 100000, budgetOpenrouterUsd: 100000 };
